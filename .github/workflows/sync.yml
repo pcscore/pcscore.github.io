@@ -1,0 +1,49 @@
+name: 同步公开对比数据
+on:
+  schedule:
+    - cron: '45 1 * * 1,2'
+  workflow_dispatch:
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency: consumer-pages
+jobs:
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.publish.outputs.page_url }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: 获取并校验数据
+        env:
+          SOURCE: https://api.github.com/repositories/1493943171/contents/s/data.json?ref=main
+        run: |
+          set -eu
+          mkdir public
+          cp index.html public/
+          curl -H "Accept: application/vnd.github.raw+json" --fail --silent --show-error --retry 3 --max-time 30 --proto '=https' "$SOURCE" -o public/data.json
+          python3 - <<'PY'
+          import json,pathlib,re
+          def read(path):
+              return json.loads(pathlib.Path(path).read_text())
+          old, new = read('data.json'), read('public/data.json')
+          if len(new)<len(old):
+              raise ValueError('Incomplete records')
+          for i,(board,date,row) in enumerate(new):
+              if board not in range(4) or len(row) != [9,9,12,10][board] or not re.fullmatch(r'\d{4}-\d\d-\d\d', date):
+                  raise ValueError('Invalid schema')
+              if any(c in json.dumps(row) for c in '<>&'):
+                  raise ValueError('Unexpected markup')
+              if i<len(old) and (board,row[-1])!=(old[i][0],old[i][2][-1]):
+                  raise ValueError('Changed permanent ID')
+          PY
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: public
+      - id: publish
+        uses: actions/deploy-pages@v5
