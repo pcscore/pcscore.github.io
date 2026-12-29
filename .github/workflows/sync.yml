@@ -21,12 +21,23 @@ jobs:
           persist-credentials: false
       - name: 获取并校验数据
         env:
+          GH_TOKEN: ${{ github.token }}
           SOURCE: https://api.github.com/repositories/1493943171/contents/s/data.json?ref=main
         run: |
           set -eu
           mkdir public
           cp index.html public/
-          curl -H "Accept: application/vnd.github.raw+json" --fail --silent --show-error --retry 3 --max-time 30 --proto '=https' "$SOURCE" -o public/data.json
+          # Authenticate only to api.github.com. Keep error payloads outside the site.
+          status=$(curl --silent --show-error --retry 3 --max-time 30 --proto '=https' \
+            -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github.raw+json" \
+            -D "$RUNNER_TEMP/headers" -w '%{http_code}' "$SOURCE" -o "$RUNNER_TEMP/response")
+          echo "GitHub data API HTTP $status"
+          grep -iE '^(x-ratelimit-(limit|remaining|reset)|retry-after|x-github-request-id):' "$RUNNER_TEMP/headers" || true
+          if [ "$status" != 200 ]; then
+            jq -r '.message // "No error message"' "$RUNNER_TEMP/response" || true
+            exit 1
+          fi
+          mv "$RUNNER_TEMP/response" public/data.json
           python3 - <<'PY'
           import json,pathlib,re
           def read(path):
